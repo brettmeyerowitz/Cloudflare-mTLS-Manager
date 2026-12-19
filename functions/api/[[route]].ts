@@ -398,17 +398,24 @@ async function syncMtlsSecurityRule(
   try {
     // 1. Read all current hostnames from DB
     const allAssocs = await db.select().from(hostnameAssociations).all();
-    // Defense-in-depth: only interpolate strictly-valid DNS names into the Cloudflare
-    // WAF rule expression (prevents expression injection via a malformed stored hostname).
+    // Defense-in-depth before interpolating into the Cloudflare WAF rule expression:
+    // normalize (trim + lowercase) each stored hostname and keep only strict DNS names,
+    // deduped. Normalizing rather than silently dropping keeps a legitimately-cased row
+    // enforced; a value still invalid after normalization can only be a corrupted or
+    // injection-bearing row and is excluded from the expression so it can never alter the
+    // rule. Enablement is FAIL-CLOSED: it keys off whether any association exists, never
+    // off the filtered list, so a bad row cannot silently disable mTLS enforcement.
     const VALID_HOSTNAME = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-    const hostnames = allAssocs.map(a => a.hostname).filter(h => VALID_HOSTNAME.test(h));
+    const hostnames = [...new Set(
+      allAssocs.map(a => (a.hostname || '').trim().toLowerCase()).filter(h => VALID_HOSTNAME.test(h))
+    )];
 
     // 2. Build the expression
     const hostnamesExpr = hostnames.map(h => `"${h}"`).join(' ');
     const expression = hostnames.length > 0
       ? `(not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked) and http.host in {${hostnamesExpr}}`
       : '(not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked) and http.host in {"_placeholder_.invalid"}';
-    const shouldBeEnabled = hostnames.length > 0;
+    const shouldBeEnabled = allAssocs.length > 0;
 
     // 3. Try to get cached IDs from app_metadata (or env vars as fallback)
     const cachedRulesetMeta = await db.select().from(appMetadata).where(eq(appMetadata.key, 'mtls_ruleset_id')).get();
@@ -1001,8 +1008,10 @@ app.get('/hostname-associations', async (c) => {
         console.log('Hostname associations data from Cloudflare:', JSON.stringify(data));
         const nowStr = new Date().toISOString();
 
-        // Sync to D1
-        const hostnames: string[] = (data.result && Array.isArray(data.result.hostnames)) ? data.result.hostnames : [];
+        // Sync to D1 (normalize to match the input-path normalization: trim + lowercase)
+        const hostnames: string[] = (data.result && Array.isArray(data.result.hostnames))
+          ? data.result.hostnames.map((h: unknown) => String(h).trim().toLowerCase())
+          : [];
         const certId: string | null = (data.result && typeof data.result.mtls_certificate_id === 'string') ? data.result.mtls_certificate_id : null;
 
         const cfHostnamesSet = new Set(hostnames);
