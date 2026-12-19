@@ -398,7 +398,10 @@ async function syncMtlsSecurityRule(
   try {
     // 1. Read all current hostnames from DB
     const allAssocs = await db.select().from(hostnameAssociations).all();
-    const hostnames = allAssocs.map(a => a.hostname);
+    // Defense-in-depth: only interpolate strictly-valid DNS names into the Cloudflare
+    // WAF rule expression (prevents expression injection via a malformed stored hostname).
+    const VALID_HOSTNAME = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+    const hostnames = allAssocs.map(a => a.hostname).filter(h => VALID_HOSTNAME.test(h));
 
     // 2. Build the expression
     const hostnamesExpr = hostnames.map(h => `"${h}"`).join(' ');
@@ -1074,9 +1077,17 @@ app.post('/hostname-associations', async (c) => {
     return c.json({ error: 'Unauthorized' }, 403);
   }
 
-  const { hostname, mtls_certificate_id } = await c.req.json() as { hostname: string; mtls_certificate_id?: string };
-  if (!hostname || !hostname.trim()) {
+  const { hostname: rawHostname, mtls_certificate_id } = await c.req.json() as { hostname?: string; mtls_certificate_id?: string };
+  if (!rawHostname || !rawHostname.trim()) {
     return c.json({ error: 'Hostname is required' }, 400);
+  }
+  // Normalize and strictly validate as a DNS name before it is persisted and later
+  // interpolated into the Cloudflare WAF rule expression that enforces mTLS. This
+  // closes an expression-injection path (a hostname containing `"` or ruleset syntax
+  // could otherwise alter/disable the enforcing rule zone-wide).
+  const hostname = rawHostname.trim().toLowerCase();
+  if (!/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(hostname)) {
+    return c.json({ error: 'Invalid hostname format' }, 400);
   }
 
   const zoneId = c.env.CLOUDFLARE_ZONE_ID;
