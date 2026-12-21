@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { X, Lock, FileKey2, Share2, Download } from 'lucide-react';
+import { X, Lock, FileKey2, Share2, Download, Laptop } from 'lucide-react';
 import forge from 'node-forge';
 import { readJson } from '../lib/http';
+import { buildMobileConfig, downloadMobileConfig, mobileConfigFilename } from '../lib/mobileconfig';
 
 function downloadFile(binaryData: string, filename: string) {
   const buffer = new ArrayBuffer(binaryData.length);
@@ -53,9 +54,11 @@ interface CreateModalProps {
   onClose: () => void;
   onSuccess: () => void;
   userRole: string;
+  /** Hostnames mTLS is enforced on, used to offer a browser auto-select profile. */
+  enforcedHostnames: string[];
 }
 
-export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }: CreateModalProps) {
+export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole, enforcedHostnames }: CreateModalProps) {
   const [commonName, setCommonName] = useState('');
   const [password, setPassword] = useState('');
   const [validityDays, setValidityDays] = useState(365);
@@ -63,7 +66,7 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('');
-  const [pendingP12, setPendingP12] = useState<{ data: string; filename: string; shareable: boolean } | null>(null);
+  const [pendingP12, setPendingP12] = useState<{ data: string; filename: string; shareable: boolean; issuerCN: string } | null>(null);
 
   const handleClose = () => {
     setCommonName('');
@@ -98,6 +101,20 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
   const handleInstallP12 = () => {
     if (!pendingP12) return;
     downloadFile(pendingP12.data, pendingP12.filename);
+  };
+
+  const handleDownloadProfile = () => {
+    if (!pendingP12 || !pendingP12.issuerCN || enforcedHostnames.length === 0) return;
+    try {
+      const xml = buildMobileConfig({
+        issuerCN: pendingP12.issuerCN,
+        hostnames: enforcedHostnames,
+        browsers: ['edge', 'chrome'],
+      });
+      downloadMobileConfig(xml, mobileConfigFilename(commonName));
+    } catch (err: any) {
+      setError(err?.message || 'Failed to build the browser profile.');
+    }
   };
 
   if (!isOpen) return null;
@@ -190,19 +207,18 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
       const p12Der = forge.asn1.toDer(p12Asn1).getBytes();
       const filename = `${commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.p12`;
 
+      // Issuer CN drives the browser auto-select profile filter (e.g. "Managed CA …").
+      const issuerField = certForge.issuer.getField('CN');
+      const issuerCN = issuerField && (issuerField as any).value ? String((issuerField as any).value) : '';
+
       onSuccess();
 
-      // Offer the choice wherever it means something: on iOS because a download goes to the
-      // profile installer instead of Files, and on any platform whose browser can put the file
-      // into the share sheet (Android, Chrome/Edge) so it can be handed to another app.
+      // Always show the result screen: the user picks how to get the .p12 onto the device and,
+      // when mTLS hostnames are configured, can also download the browser auto-select profile.
+      // (This matters most on desktop macOS Edge/Chrome, which otherwise never see the profile.)
       const shareable = canShareFile(p12File(p12Der, filename));
-      if (isIosDevice() || shareable) {
-        setPendingP12({ data: p12Der, filename, shareable });
-        return;
-      }
-
-      downloadFile(p12Der, filename);
-      handleClose();
+      setPendingP12({ data: p12Der, filename, shareable, issuerCN });
+      return;
     } catch (err: any) {
       console.error(err);
       setError(err.message);
@@ -252,6 +268,15 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
               </p>
             )}
 
+            {enforcedHostnames.length > 0 && pendingP12.issuerCN && (
+              <p className="text-sm text-gray-600 dark:text-gray-400">
+                <strong>Browser profile (macOS):</strong> after installing the <span className="font-mono">.p12</span>,
+                install the <span className="font-mono">.mobileconfig</span> so Edge and Chrome auto-present this
+                certificate for <span className="font-mono break-all">{enforcedHostnames.join(', ')}</span> — no
+                picker, no stale-cache prompts. Safari doesn't need it.
+              </p>
+            )}
+
             <div className="flex flex-col gap-3 pt-2">
               {pendingP12.shareable && (
                 <button
@@ -271,6 +296,16 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
                 <Download className="w-4 h-4" />
                 {isIosDevice() ? 'Install on this device' : 'Download the file'}
               </button>
+              {enforcedHostnames.length > 0 && pendingP12.issuerCN && (
+                <button
+                  type="button"
+                  onClick={handleDownloadProfile}
+                  className="w-full px-4 py-2 text-gray-700 dark:text-gray-300 font-medium bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors flex justify-center items-center gap-2"
+                >
+                  <Laptop className="w-4 h-4" />
+                  Download browser profile (.mobileconfig)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleClose}
