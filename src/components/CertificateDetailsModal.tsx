@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
-import { X, Copy, Check, Download, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2 } from 'lucide-react';
+import { X, Copy, Check, Download, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2, Laptop } from 'lucide-react';
 import type { Certificate } from '../types';
 import { format } from 'date-fns';
 import { readJson } from '../lib/http';
+import { buildMobileConfig, downloadMobileConfig, mobileConfigFilename } from '../lib/mobileconfig';
+import { issuerCNFromPem } from '../lib/certinfo';
 
 interface DetailsModalProps {
   isOpen: boolean;
@@ -12,9 +14,11 @@ interface DetailsModalProps {
   onRestore?: (id: string) => void;
   onUpdate?: () => void;
   isAdmin?: boolean;
+  /** Hostnames mTLS is enforced on, used to offer a browser auto-select profile. */
+  enforcedHostnames?: string[];
 }
 
-export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke, onRestore, onUpdate, isAdmin }: DetailsModalProps) {
+export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke, onRestore, onUpdate, isAdmin, enforcedHostnames = [] }: DetailsModalProps) {
   const [copied, setCopied] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editCommonName, setEditCommonName] = useState('');
@@ -57,6 +61,14 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     }, 300);
+  };
+
+  const handleDownloadProfile = () => {
+    if (!certificate) return;
+    const issuerCN = issuerCNFromPem(certificate.certificatePem);
+    if (!issuerCN || enforcedHostnames.length === 0) return;
+    const xml = buildMobileConfig({ issuerCN, hostnames: enforcedHostnames, browsers: ['edge', 'chrome'] });
+    downloadMobileConfig(xml, mobileConfigFilename(certificate.commonName));
   };
 
   const handleSave = async () => {
@@ -242,6 +254,16 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
                   <Download className="w-3.5 h-3.5" />
                   Download .crt
                 </button>
+                {certificate.status === 'active' && enforcedHostnames.length > 0 && (
+                  <button
+                    onClick={handleDownloadProfile}
+                    title="macOS browser profile: makes Edge/Chrome auto-present this certificate"
+                    className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300 font-medium px-2 py-1 rounded hover:bg-indigo-50 dark:hover:bg-indigo-950/45 transition-colors"
+                  >
+                    <Laptop className="w-3.5 h-3.5" />
+                    Browser profile
+                  </button>
+                )}
               </div>
             </div>
             <div className="relative">

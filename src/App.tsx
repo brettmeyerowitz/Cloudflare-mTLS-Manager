@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, FormEvent } from 'react';
-import { ShieldCheck, Plus, Search, Trash2, Key, RefreshCcw, Users, User, Menu, X, UserCheck, Globe, Moon, Sun, LogOut, Mail, Check, AlertCircle, Loader2, Shield } from 'lucide-react';
+import { ShieldCheck, Plus, Search, Trash2, Key, RefreshCcw, Users, User, Menu, X, UserCheck, Globe, Moon, Sun, LogOut, Mail, Check, AlertCircle, Loader2 } from 'lucide-react';
 import { CreateCertificateModal } from './components/CreateCertificateModal';
 import { CertificateDetailsModal } from './components/CertificateDetailsModal';
 import type { Certificate } from './types';
@@ -55,21 +55,6 @@ export default function App() {
   const [assocError, setAssocError] = useState('');
   const [assocToDelete, setAssocToDelete] = useState<string | null>(null);
   const [assocSuccessMessage, setAssocSuccessMessage] = useState('');
-
-  // Security rule state
-  const [securityRuleStatus, setSecurityRuleStatus] = useState<{
-    rulesetId?: string;
-    ruleId?: string;
-    configured?: boolean;
-    ruleDetails?: {
-      expression?: string;
-      enabled?: boolean;
-      description?: string;
-    } | null;
-  } | null>(null);
-  const [isRuleStatusLoading, setIsRuleStatusLoading] = useState(false);
-  const [isRuleSyncing, setIsRuleSyncing] = useState(false);
-  const [ruleSyncMessage, setRuleSyncMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
 
   // Email settings states
   const [emailConfig, setEmailConfig] = useState({
@@ -324,49 +309,12 @@ export default function App() {
     }
   };
 
-  const fetchSecurityRuleStatus = async () => {
-    try {
-      setIsRuleStatusLoading(true);
-      const res = await fetch('/api/settings/security-rule');
-      if (res.ok) {
-        const data = await readJson<typeof securityRuleStatus>(res);
-        setSecurityRuleStatus(data);
-      }
-    } catch (err) {
-      console.error('Failed to fetch security rule status:', err);
-    } finally {
-      setIsRuleStatusLoading(false);
-    }
-  };
-
-  const handleManualRuleSync = async () => {
-    setIsRuleSyncing(true);
-    setRuleSyncMessage(null);
-    try {
-      const res = await fetch('/api/settings/security-rule/sync', { method: 'POST' });
-      const data = await readJson<{ success: boolean; error?: string; created?: boolean }>(res);
-      if (data.success) {
-        setRuleSyncMessage({
-          type: 'success',
-          text: data.created
-            ? 'Security rule created and synced successfully.'
-            : 'Security rule synced successfully.'
-        });
-        fetchSecurityRuleStatus();
-      } else {
-        setRuleSyncMessage({ type: 'error', text: data.error || 'Failed to sync security rule.' });
-      }
-    } catch (err) {
-      console.error(err);
-      setRuleSyncMessage({ type: 'error', text: 'Network error while syncing security rule.' });
-    } finally {
-      setIsRuleSyncing(false);
-    }
-  };
-
   useEffect(() => {
     fetchCerts();
     fetchUser();
+    // Load enforced hostnames up front so the browser-profile (.mobileconfig) offer
+    // is available from the certs tab, not only after visiting the Hostnames tab.
+    fetchAssociations();
   }, []);
 
   useEffect(() => {
@@ -375,7 +323,6 @@ export default function App() {
       fetchServiceAccounts();
     } else if (activeTab === 'hostnames') {
       fetchAssociations();
-      fetchSecurityRuleStatus();
     } else if (activeTab === 'email-settings') {
       fetchEmailConfig();
     }
@@ -447,7 +394,6 @@ export default function App() {
     setIsAddingAssoc(true);
     setAssocError('');
     setAssocSuccessMessage('');
-    setRuleSyncMessage(null);
     try {
       const res = await fetch('/api/hostname-associations', {
         method: 'POST',
@@ -457,23 +403,9 @@ export default function App() {
         body: JSON.stringify({ hostname: newHostname.trim() })
       });
       if (res.ok) {
-        const data = await readJson<{ success: boolean; ruleSync?: { success: boolean; error?: string; created?: boolean } }>(res);
         setNewHostname('');
         fetchAssociations();
-
-        // Show rule sync feedback
-        if (data.ruleSync?.success) {
-          setAssocSuccessMessage(
-            data.ruleSync.created
-              ? 'Hostname added. Security rule was created and synced.'
-              : 'Hostname added and security rule updated.'
-          );
-          fetchSecurityRuleStatus();
-        } else if (data.ruleSync?.error && data.ruleSync.error !== 'Skipped') {
-          setAssocError(`Hostname added, but security rule sync failed: ${data.ruleSync.error}`);
-        } else {
-          setAssocSuccessMessage('Hostname added successfully.');
-        }
+        setAssocSuccessMessage('Hostname added successfully.');
       } else {
         const errData = await readJson<{ error?: string }>(res);
         setAssocError(errData.error || 'Failed to add hostname association.');
@@ -493,24 +425,13 @@ export default function App() {
   const confirmDeleteAssociation = async () => {
     if (!assocToDelete) return;
     setAssocSuccessMessage('');
-    setRuleSyncMessage(null);
     try {
       const res = await fetch(`/api/hostname-associations/${encodeURIComponent(assocToDelete)}`, {
         method: 'DELETE'
       });
       if (res.ok) {
-        const data = await readJson<{ success: boolean; ruleSync?: { success: boolean; error?: string } }>(res);
         fetchAssociations();
-
-        // Show rule sync feedback
-        if (data.ruleSync?.success) {
-          setAssocSuccessMessage('Hostname removed and security rule updated.');
-          fetchSecurityRuleStatus();
-        } else if (data.ruleSync?.error && data.ruleSync.error !== 'Skipped') {
-          setAssocError(`Hostname removed, but security rule sync failed: ${data.ruleSync.error}`);
-        } else {
-          setAssocSuccessMessage('Hostname removed successfully.');
-        }
+        setAssocSuccessMessage('Hostname removed successfully.');
       } else {
         const errData = await readJson<{ error?: string }>(res);
         alert(errData.error || 'Failed to remove hostname association.');
@@ -961,112 +882,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-
-              {/* Security Rule Status Card */}
-              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                      securityRuleStatus?.configured && securityRuleStatus?.ruleDetails?.enabled
-                        ? 'bg-emerald-100 dark:bg-emerald-950/40'
-                        : securityRuleStatus?.configured
-                          ? 'bg-amber-100 dark:bg-amber-950/40'
-                          : 'bg-gray-100 dark:bg-gray-800'
-                    }`}>
-                      <Shield className={`w-5 h-5 ${
-                        securityRuleStatus?.configured && securityRuleStatus?.ruleDetails?.enabled
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : securityRuleStatus?.configured
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-gray-400 dark:text-gray-500'
-                      }`} />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">WAF Security Rule</h3>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        Automatically blocks requests without valid mTLS client certificates
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {securityRuleStatus?.configured && securityRuleStatus?.ruleDetails?.enabled && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
-                        Active
-                      </span>
-                    )}
-                    {securityRuleStatus?.configured && securityRuleStatus?.ruleDetails && !securityRuleStatus?.ruleDetails?.enabled && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-400">
-                        Disabled
-                      </span>
-                    )}
-                    {!securityRuleStatus?.configured && !isRuleStatusLoading && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
-                        Not Configured
-                      </span>
-                    )}
-                    <button
-                      onClick={handleManualRuleSync}
-                      disabled={isRuleSyncing}
-                      className="flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 px-3 py-1.5 rounded-lg transition-colors text-xs font-semibold disabled:opacity-50"
-                    >
-                      <RefreshCcw className={`w-3.5 h-3.5 ${isRuleSyncing ? 'animate-spin' : ''}`} />
-                      {isRuleSyncing ? 'Syncing...' : 'Sync Rule'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Sync Messages */}
-                {ruleSyncMessage && (
-                  <div className={`flex items-center gap-2 p-3 rounded-xl text-xs font-medium ${
-                    ruleSyncMessage.type === 'success'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-400'
-                      : ruleSyncMessage.type === 'warning'
-                        ? 'bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-400'
-                        : 'bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-400'
-                  }`}>
-                    {ruleSyncMessage.type === 'success' ? (
-                      <Check className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                    )}
-                    {ruleSyncMessage.text}
-                  </div>
-                )}
-
-                {/* Rule Details */}
-                {isRuleStatusLoading ? (
-                  <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Loading rule status...
-                  </div>
-                ) : securityRuleStatus?.configured && securityRuleStatus?.ruleDetails ? (
-                  <div className="space-y-3">
-                    <div>
-                      <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">Rule Expression</p>
-                      <div className="bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-800 rounded-lg p-3">
-                        <code className="text-xs text-gray-700 dark:text-gray-300 font-mono break-all leading-relaxed">
-                          {securityRuleStatus.ruleDetails.expression}
-                        </code>
-                      </div>
-                    </div>
-                    <div className="flex gap-6">
-                      <div>
-                        <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Ruleset ID</p>
-                        <span className="font-mono text-[11px] text-gray-500 dark:text-gray-400">{securityRuleStatus.rulesetId}</span>
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Rule ID</p>
-                        <span className="font-mono text-[11px] text-gray-500 dark:text-gray-400">{securityRuleStatus.ruleId}</span>
-                      </div>
-                    </div>
-                  </div>
-                ) : !securityRuleStatus?.configured ? (
-                  <div className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                    No security rule configured yet. Click <strong>Sync Rule</strong> to auto-discover or create one.
-                    The rule will be automatically managed when you add or remove hostnames.
-                  </div>
-                ) : null}
-              </div>
             </div>
           ) : activeTab === 'email-settings' ? (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in duration-300 max-w-5xl">
@@ -1461,6 +1276,7 @@ export default function App() {
         onClose={() => setIsModalOpen(false)}
         onSuccess={fetchCerts}
         userRole={currentUser?.role || 'user'}
+        enforcedHostnames={associations.map(a => a.hostname)}
       />
       <CertificateDetailsModal
         isOpen={!!selectedCert}
@@ -1470,6 +1286,7 @@ export default function App() {
         onRestore={handleRestore}
         onUpdate={fetchCerts}
         isAdmin={currentUser?.role === 'admin'}
+        enforcedHostnames={associations.map(a => a.hostname)}
       />
 
       {assocToDelete && (
