@@ -19,17 +19,18 @@ A sleek, self-hosted web dashboard to manage Cloudflare mTLS (mutual TLS) Client
         *Revoked*, *Expired*, *Pending*).
     *   Revoke and restore certificates with real-time sync to the Cloudflare API.
 *   **Hostname Associations**:
-    *   Bind mTLS client certificates to specific hostnames (subdomains) within your Cloudflare Zone to
-        enforce mutual TLS access.
+    *   Bind mTLS client certificates to specific hostnames (subdomains) within your Cloudflare Zone, so
+        Cloudflare will *verify* a presented client certificate against the managed CA for those hostnames.
     *   Add and remove domain associations directly from the dashboard.
-*   **Automatic WAF Security Rule Management**:
-    *   Creates and updates a Cloudflare WAF Custom Rule that blocks requests without a valid mTLS client
-        certificate.
-    *   The rule expression is synced whenever hostnames are added or removed — no manual API calls needed.
-    *   If the zone has never had a custom rule, the ruleset is **created automatically** (phase entrypoint),
-        instead of asking you to add a dummy rule in the dashboard first.
-    *   The managed rule is identified by the `[mTLS Manager]` description marker; existing custom rules in the
-        same ruleset are never touched.
+*   **WAF enforcement is configured in Cloudflare, not by this app** ⚠️:
+    *   Associating a hostname makes Cloudflare *verify* client certificates, but it does **not** by itself
+        **block** requests that present no (or an invalid) certificate. Blocking is a separate WAF Custom Rule
+        that **you create and manage directly in Cloudflare** (e.g. an expression like
+        `(not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked) and http.host in {"…"}`,
+        adding any exemptions you need such as `/api/webhook/` paths).
+    *   This app used to create and sync that rule automatically, but that was removed: the auto-sync could
+        create a rule that conflicted with a hand-tuned enforcer (e.g. one lacking a webhook exemption). Manage
+        the enforcement rule yourself so exemptions and ordering stay under your control.
 *   **Access, Roles and Machine Identities**:
     *   Seamless integration with **Cloudflare Access** (human requests are identified by the
         `cf-access-authenticated-user-email` header).
@@ -158,9 +159,9 @@ In your Pages project, go to **Settings** -> **Variables and secrets**, and defi
 
 *   `ENVIRONMENT`: `production` (enforces header authentication and disables the mock fallback).
 *   `CLOUDFLARE_ZONE_ID`: the Zone ID for your target domain.
-*   `CLOUDFLARE_API_TOKEN`: API token with `Zone → SSL and Certificates` and `Zone → Zone WAF` (write)
-    permissions. `Zone → Zone WAF → Edit` (or `Zone → Rulesets → Edit`) is required for the automatic creation
-    of the custom-rules ruleset.
+*   `CLOUDFLARE_API_TOKEN`: API token with `Zone → SSL and Certificates` (write) permissions — used to manage
+    client certificates and hostname↔CA associations. The app no longer creates WAF rules, so `Zone → Zone WAF`
+    / `Zone → Rulesets` permissions are not required (you manage the enforcement rule in Cloudflare yourself).
 *   `ADMIN_USER`: the email address of the main administrator.
 *   `ENCRYPTION_SECRET`: secret used to encrypt third-party provider API keys (e.g. the Resend key) at rest in
     D1.
